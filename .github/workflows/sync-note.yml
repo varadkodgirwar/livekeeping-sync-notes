@@ -43,7 +43,7 @@ jobs:
           WEBVIEW_CODE: ${{ secrets.WEBVIEW_CODE }}
           # Manual runs use the checkbox above; scheduled runs always stay in
           # dry-run until you change this default to 'false'.
-          DRY_RUN: ${{ github.event.inputs.dry_run || 'true' }}
+          DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
           ONLY_CASE: ${{ github.event.inputs.only_case || '' }}
           ISSUE_CATEGORY_OVERRIDE: ${{ github.event.inputs.test_any_category == 'true' && 'ANY' || '' }}
         run: node scripts/syncNote.js
