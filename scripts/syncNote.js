@@ -48,6 +48,7 @@ const CONFIG = {
   ACTIVITY_URL: 'https://crmgoapi.livekeeping.com/agent/getAgentActivity',
   CUSTOMER_URL: 'https://crmgoapi.livekeeping.com/customer/getCustomer',
   UPDATE_URL: 'https://crmgoapi.livekeeping.com/cases/updateCase',
+  ADD_ACTIVITY_URL: 'https://crmgoapi.livekeeping.com/agent/addAgentActivity',
   COMPANIES_URL: 'https://goapi.livekeeping.com/v1/companies/getCompanies',
 
   WEBVIEW_BASE: 'https://www.livekeeping.com/?t=',
@@ -270,29 +271,6 @@ async function getCaseCreatedAt(ticket) {
   }
 }
 
-/**
- * The note we write lands in the case's own Note field, NOT in the Activity
- * list (confirmed on a real ticket). So the "already noted" check must look at
- * the case record itself. Returns true/false, or null if it couldn't be
- * checked (caller then skips the ticket rather than risk duplicate notes).
- */
-async function caseAlreadyNoted(ticket) {
-  try {
-    const res = await crmPost(CONFIG.CASE_URL, {
-      caseId: ticket.caseId,
-      department: 'Technical',
-      requestFrom: 'CRM',
-      ownerId: CONFIG.OWNER_ID,
-    });
-    if (!res.ok) return null;
-    const json = await res.json();
-    if (!json || !json.data) return null;
-    return CONFIG.NOTE_MARKER.test(JSON.stringify(json.data));
-  } catch (e) {
-    return null;
-  }
-}
-
 function issueTime(ticket, entries, authoritativeCreatedMs) {
   if (authoritativeCreatedMs) return authoritativeCreatedMs;
   // Fallback only - should rarely be hit now that getCaseCreatedAt() is
@@ -445,61 +423,104 @@ function buildNote(cmp, companyName) {
   return `now syncing working for "${name}" and company id "${id}" and last synced date "${last}" and sync status flag completed`;
 }
 
+async function getCaseData(ticket) {
+  const res = await crmPost(CONFIG.CASE_URL, {
+    caseId: ticket.caseId,
+    department: 'Technical',
+    requestFrom: 'CRM',
+    ownerId: CONFIG.OWNER_ID,
+  });
+  if (!res.ok) throw new Error(`getCase ${res.status}`);
+  const json = await res.json();
+  if (!json || !json.data) throw new Error('getCase returned no data');
+  return json.data;
+}
+
+/**
+ * Mirrors what the CRM's own "Update Details -> Save" button does. It sends
+ * TWO requests: updateCase (updates the case record) and addAgentActivity
+ * (creates the entry in the notes timeline). Status stays "In Progress".
+ */
 async function addNote(ticket, noteText) {
   if (CONFIG.ISSUE_CATEGORY === 'ANY') {
     throw new Error('Refusing to write note: ISSUE_CATEGORY_OVERRIDE=ANY test mode is active.');
   }
-  const pick = (...vals) => vals.find((v) => v !== undefined && v !== null && v !== '') || '';
+  const c = await getCaseData(ticket);
   const now = new Date();
+  const oldNote = c.note || '';
 
-  // Same payload shape as updateCase uses elsewhere, but the ticket's CURRENT
-  // status is kept and no resolution fields are sent - so nothing is closed.
-  const payload = {
-    anyDeskNumber: pick(ticket.anyDeskNumber, ticket.customerMobile),
+  // Same shape the CRM UI sends. Current values come from the live case
+  // record (never blanked), including existing images so none get wiped.
+  const casePayload = {
+    anyDeskNumber: c.anyDeskNumber || '',
     caseId: ticket.caseId,
-    caseOwnerId: pick(ticket.caseOwnerId, ticket.ownerId),
-    caseOwnerName: pick(ticket.caseOwnerName, ticket.ownerName),
-    caseResolvedBy: CONFIG.RESOLVER_NAME,
-    caseResolvedById: CONFIG.OWNER_ID,
-    countryCode: pick(ticket.countryCode, '+91'),
-    customerMobile: pick(ticket.customerMobile, ticket.mobile),
-    customerName: pick(ticket.customerName, ticket.name),
-    description: pick(ticket.description),
-    duplicateOrNat: '',
-    followUpDateTime: '',
-    images: [],
-    issueCategory: CONFIG.ISSUE_CATEGORY,
-    issueSubCategory: pick(ticket.issueSubCategory),
+    caseOwnerId: c.caseOwnerId || '',
+    caseOwnerName: c.caseOwnerName || '',
+    countryCode: ticket.countryCode || '+91',
+    customerMobile: String(c.customerMobile || '').replace(/^\+\d+\s*/, ''),
+    customerName: c.customerName || '',
+    description: c.description || '',
+    duplicateOrNat: c.duplicateOrNat || '',
+    followUpDateTime: c.followUpDateTime || '',
+    images: Array.isArray(c.images) ? c.images : [],
+    issueCategory: c.issueCategory || CONFIG.ISSUE_CATEGORY,
+    issueSubCategory: c.issueSubCategory || '',
     note: noteText,
-    ocr: !!ticket.ocr,
-    origin: pick(ticket.origin),
+    ocr: !!c.ocr,
+    origin: c.origin || '',
     ownerId: CONFIG.OWNER_ID,
-    ownerName: pick(ticket.caseOwnerName, ticket.ownerName),
-    platform: pick(ticket.platform),
-    priority: pick(ticket.priority),
+    ownerName: c.caseOwnerName || '',
+    platform: c.platform || '',
+    priority: c.priority || '',
     requestFrom: 'CRM',
-    resolutionCategory: '',
-    resolutionDateTime: new Date().toISOString().slice(0, 19).replace('T', ' '),
-    resolutionSubCategory: '',
-    sourceTeam: pick(ticket.sourceTeam),
-    sourceUrl: pick(ticket.sourceUrl),
+    sourceTeam: c.sourceTeam || '',
+    sourceUrl: c.sourceUrl || '',
     status: 'In Progress',
-    subject: pick(ticket.subject),
-    technicalTeam: pick(ticket.technicalTeam, 'Team Tally Connector'),
+    subject: c.subject || '',
+    technicalTeam: c.technicalTeam || 'Team Tally Connector',
     updatedAt: fmtIST(now.getTime()),
     updatedById: CONFIG.OWNER_ID,
     updatedByName: CONFIG.RESOLVER_NAME,
     userId: ticket.userId,
   };
 
-  if (!payload.caseId || !payload.userId) throw new Error('Ticket missing caseId or userId.');
+  if (!casePayload.caseId || !casePayload.userId) throw new Error('Ticket missing caseId or userId.');
+  if (String(c.status || '').toLowerCase().replace(/\s+/g, '') !== 'inprogress') {
+    throw new Error(`Refusing to write: case status is "${c.status}", not In Progress.`);
+  }
 
-  const res = await crmPost(CONFIG.UPDATE_URL, payload);
+  // 1) timeline entry first, so a failure here changes nothing on the case
+  const actRes = await crmPost(CONFIG.ADD_ACTIVITY_URL, {
+    _userId: ticket.userId,
+    agent_log: [{
+      caseId: ticket.caseId,
+      caseNumber: c.caseNumber || ticket.caseNumber,
+      actionType: 'note',
+      actionOldValue: oldNote,
+      actionValue: noteText,
+    }],
+    caseDetails: casePayload,
+    hotLeadTag: '',
+    nextReminderDate: '',
+    note: noteText,
+    ownerId: CONFIG.OWNER_ID,
+    requestFrom: 'CRM',
+    status: 'In Progress',
+  });
+  const actBody = await actRes.text();
+  let actJson = {};
+  try { actJson = JSON.parse(actBody); } catch (e) { /* ignore */ }
+  if (!actRes.ok || actJson.status !== 200) {
+    throw new Error(`addAgentActivity failed: ${actRes.status} ${actBody.slice(0, 200)}`);
+  }
+
+  // 2) update the case record (header Note field), same as the UI
+  const res = await crmPost(CONFIG.UPDATE_URL, casePayload);
   const body = await res.text();
   let json = {};
   try { json = JSON.parse(body); } catch (e) { /* ignore */ }
   if (!res.ok || json.status !== 200) {
-    throw new Error(`updateCase (note) failed: ${res.status} ${body.slice(0, 200)}`);
+    throw new Error(`updateCase failed: ${res.status} ${body.slice(0, 200)}`);
   }
 }
 
