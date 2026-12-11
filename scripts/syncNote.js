@@ -35,6 +35,8 @@ const CONFIG = {
       : 'Data Syncing Requests',
   SYNC_COMPLETED_VALUE: 'completed',
 
+  // Optional: only process this one ticket (case number or case id). For safe live tests.
+  ONLY_CASE: String(process.env.ONLY_CASE || '').trim(),
   NOTE_MARKER: /now syncing working for/i,
 
   RESOLVER_NAME: process.env.RESOLVER_NAME || 'Varad Rajeshwar Kodgirwar',
@@ -476,7 +478,7 @@ async function addNote(ticket, noteText) {
 /* ========================= Main ========================= */
 
 async function main() {
-  console.log(`Starting run | DRY_RUN=${CONFIG.DRY_RUN}`);
+  console.log(`Starting run | DRY_RUN=${CONFIG.DRY_RUN}${CONFIG.ONLY_CASE ? ` | ONLY_CASE=${CONFIG.ONLY_CASE}` : ''}`);
 
   const tickets = await fetchSyncTickets();
   console.log(`Data Syncing tickets in progress: ${tickets.length}`);
@@ -489,6 +491,11 @@ async function main() {
   try {
     for (const ticket of tickets) {
       const label = ticket.caseNumber || ticket.caseId;
+      if (CONFIG.ONLY_CASE &&
+          String(ticket.caseNumber) !== CONFIG.ONLY_CASE &&
+          String(ticket.caseId) !== CONFIG.ONLY_CASE) {
+        continue;
+      }
       try {
         const entries = await getEntries(ticket);
         if (!entries) { console.log(`${label}: SKIP no activity`); skipped++; continue; }

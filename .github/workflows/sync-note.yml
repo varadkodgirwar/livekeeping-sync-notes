@@ -11,6 +11,10 @@ on:
         description: "TEST ONLY: check tickets of any category (not just Data Syncing). Never writes notes, even if Dry run is unchecked."
         type: boolean
         default: false
+      only_case:
+        description: "Optional: only process this one case number (use for the first live test)"
+        type: string
+        default: ''
   schedule:
     # Every hour, at minute 15 (UTC) - offset from livekeeping-auto-resolve (minute 0).
     - cron: '15 * * * *'
@@ -40,5 +44,6 @@ jobs:
           # Manual runs use the checkbox above; scheduled runs always stay in
           # dry-run until you change this default to 'false'.
           DRY_RUN: ${{ github.event.inputs.dry_run || 'true' }}
+          ONLY_CASE: ${{ github.event.inputs.only_case || '' }}
           ISSUE_CATEGORY_OVERRIDE: ${{ github.event.inputs.test_any_category == 'true' && 'ANY' || '' }}
         run: node scripts/syncNote.js
