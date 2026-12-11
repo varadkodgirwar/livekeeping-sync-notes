@@ -1,0 +1,13 @@
+{
+  "name": "livekeeping-sync-notes",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Add a note to Data Syncing Requests tickets in LiveKeeping CRM once a company's sync completes (never closes the ticket).",
+  "type": "commonjs",
+  "scripts": {
+    "start": "node scripts/syncNote.js"
+  },
+  "dependencies": {
+    "playwright": "1.49.1"
+  }
+}

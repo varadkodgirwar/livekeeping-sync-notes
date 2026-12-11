@@ -1,0 +1,44 @@
+name: Add sync note to Data Syncing tickets
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run (log only, don't write any notes)"
+        type: boolean
+        default: true
+      test_any_category:
+        description: "TEST ONLY: check tickets of any category (not just Data Syncing). Never writes notes, even if Dry run is unchecked."
+        type: boolean
+        default: false
+  schedule:
+    # Every hour, at minute 15 (UTC) - offset from livekeeping-auto-resolve (minute 0).
+    - cron: '15 * * * *'
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Run sync-note script
+        env:
+          CRM_EMAIL: ${{ secrets.CRM_EMAIL }}
+          CRM_PASSWORD: ${{ secrets.CRM_PASSWORD }}
+          WEBVIEW_CODE: ${{ secrets.WEBVIEW_CODE }}
+          # Manual runs use the checkbox above; scheduled runs always stay in
+          # dry-run until you change this default to 'false'.
+          DRY_RUN: ${{ github.event.inputs.dry_run || 'true' }}
+          ISSUE_CATEGORY_OVERRIDE: ${{ github.event.inputs.test_any_category == 'true' && 'ANY' || '' }}
+        run: node scripts/syncNote.js
