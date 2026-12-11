@@ -270,6 +270,29 @@ async function getCaseCreatedAt(ticket) {
   }
 }
 
+/**
+ * The note we write lands in the case's own Note field, NOT in the Activity
+ * list (confirmed on a real ticket). So the "already noted" check must look at
+ * the case record itself. Returns true/false, or null if it couldn't be
+ * checked (caller then skips the ticket rather than risk duplicate notes).
+ */
+async function caseAlreadyNoted(ticket) {
+  try {
+    const res = await crmPost(CONFIG.CASE_URL, {
+      caseId: ticket.caseId,
+      department: 'Technical',
+      requestFrom: 'CRM',
+      ownerId: CONFIG.OWNER_ID,
+    });
+    if (!res.ok) return null;
+    const json = await res.json();
+    if (!json || !json.data) return null;
+    return CONFIG.NOTE_MARKER.test(JSON.stringify(json.data));
+  } catch (e) {
+    return null;
+  }
+}
+
 function issueTime(ticket, entries, authoritativeCreatedMs) {
   if (authoritativeCreatedMs) return authoritativeCreatedMs;
   // Fallback only - should rarely be hit now that getCaseCreatedAt() is
@@ -502,6 +525,14 @@ async function main() {
 
         if (entries.some((e) => CONFIG.NOTE_MARKER.test(String(e.note || '')))) {
           console.log(`${label}: SKIP already has a sync note`); skipped++; continue;
+        }
+
+        const alreadyNoted = await caseAlreadyNoted(ticket);
+        if (alreadyNoted === null) {
+          console.log(`${label}: SKIP could not verify existing note (avoiding duplicate)`); skipped++; continue;
+        }
+        if (alreadyNoted) {
+          console.log(`${label}: SKIP case already has a sync note`); skipped++; continue;
         }
 
         const company = companyFromNotes(entries);
