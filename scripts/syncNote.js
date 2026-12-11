@@ -459,6 +459,8 @@ async function addNote(ticket, noteText) {
     caseId: ticket.caseId,
     caseOwnerId: pick(ticket.caseOwnerId, ticket.ownerId),
     caseOwnerName: pick(ticket.caseOwnerName, ticket.ownerName),
+    caseResolvedBy: CONFIG.RESOLVER_NAME,
+    caseResolvedById: CONFIG.OWNER_ID,
     countryCode: pick(ticket.countryCode, '+91'),
     customerMobile: pick(ticket.customerMobile, ticket.mobile),
     customerName: pick(ticket.customerName, ticket.name),
@@ -476,9 +478,12 @@ async function addNote(ticket, noteText) {
     platform: pick(ticket.platform),
     priority: pick(ticket.priority),
     requestFrom: 'CRM',
+    resolutionCategory: '',
+    resolutionDateTime: new Date().toISOString().slice(0, 19).replace('T', ' '),
+    resolutionSubCategory: '',
     sourceTeam: pick(ticket.sourceTeam),
     sourceUrl: pick(ticket.sourceUrl),
-    status: pick(ticket.status, 'In Progress'),
+    status: 'In Progress',
     subject: pick(ticket.subject),
     technicalTeam: pick(ticket.technicalTeam, 'Team Tally Connector'),
     updatedAt: fmtIST(now.getTime()),
@@ -525,14 +530,6 @@ async function main() {
 
         if (entries.some((e) => CONFIG.NOTE_MARKER.test(String(e.note || '')))) {
           console.log(`${label}: SKIP already has a sync note`); skipped++; continue;
-        }
-
-        const alreadyNoted = await caseAlreadyNoted(ticket);
-        if (alreadyNoted === null) {
-          console.log(`${label}: SKIP could not verify existing note (avoiding duplicate)`); skipped++; continue;
-        }
-        if (alreadyNoted) {
-          console.log(`${label}: SKIP case already has a sync note`); skipped++; continue;
         }
 
         const company = companyFromNotes(entries);
@@ -582,11 +579,18 @@ async function main() {
         }
 
         await addNote(ticket, noteText);
+        // Safety: confirm the note really shows in the case's notes timeline.
+        // If not, stop the whole run so we never repeat-write on every ticket.
+        const after = await getEntries(ticket);
+        if (!after || !after.some((e) => CONFIG.NOTE_MARKER.test(String(e.note || '')))) {
+          throw Object.assign(new Error(`${label}: note saved but NOT visible in notes timeline - stopping run`), { stopRun: true });
+        }
         console.log(`${label}: note added: ${noteText}`);
         noted++;
       } catch (e) {
         console.log(`${label}: ERROR ${e.message}`);
         skipped++;
+        if (e.stopRun) break;
       }
     }
   } finally {
